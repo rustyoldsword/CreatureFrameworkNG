@@ -10,7 +10,7 @@ if (-not $OriginalMod) { throw 'Pass -OriginalMod (or set CF_ORIGINAL_MOD).' }
 
 $root    = Split-Path -Parent $PSScriptRoot
 $cf      = $OriginalMod
-$version = '4.1.1'
+$version = '4.1.2'
 $stage   = Join-Path $root 'dist\Creature Framework NG'
 $archive = Join-Path $root "dist\Creature Framework NG $version.7z"
 
@@ -34,6 +34,10 @@ foreach ($s in $scripts) {
     Copy-Item $psc "$stage\Scripts\Source\"
 }
 
+# the compiler writes the source path, user and machine name into every pex header
+& python -I (Join-Path $PSScriptRoot 'pex_scrub.py') (Get-ChildItem "$stage\Scripts\*.pex").FullName
+if ($LASTEXITCODE -ne 0) { throw 'pex_scrub failed' }
+
 # verification: plugin form versions, expected file set
 $esm = [IO.File]::ReadAllBytes("$stage\CreatureFramework.esm")
 $off = 0; $bad = 0
@@ -49,6 +53,15 @@ if ($bad) { throw "$bad record(s) in CreatureFramework.esm are not form 44" }
 $expected = 1 + 1 + 2 + 2 + 5 + 5 + 10
 $files = Get-ChildItem $stage -Recurse -File
 if ($files.Count -ne $expected) { throw "expected $expected files, staged $($files.Count)" }
+
+# no build paths, user or machine names in the shipped binaries
+$private = @([regex]::Escape($root), '\\Users\\', [regex]::Escape($env:USERNAME), [regex]::Escape($env:COMPUTERNAME)) |
+    Where-Object { $_ } | ForEach-Object { "(?i)$_" }
+$leaks = $files | Where-Object { $_.Extension -in '.dll', '.pex', '.esm' } | Where-Object {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($_.FullName))
+    $private | Where-Object { $text -match $_ }
+}
+if ($leaks) { throw "local paths or names in: $($leaks.Name -join ', ')" }
 
 $files | Select-Object @{ n = 'file'; e = { $_.FullName.Substring($stage.Length) } }, Length | Format-Table -AutoSize | Out-String -Width 200
 

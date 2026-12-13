@@ -26,11 +26,20 @@ namespace CFNG::Game
 			return { skinOf(base), skinOf(leveled), skinOf(race) };
 		}
 
+		// GetLeveledActorBase().GetRace(); a transformed player (werewolf, vampire lord) is read from the actor
+		// itself, the race the transformation switched to
+		const RE::TESRace* CurrentRace(RE::Actor* a_actor)
+		{
+			if (a_actor->IsPlayerRef()) {
+				return a_actor->GetRace();
+			}
+			auto* npc = a_actor->GetActorBase();
+			return npc ? npc->GetRace() : nullptr;
+		}
+
 		FormID RaceOf(RE::Actor* a_actor)
 		{
-			// GetLeveledActorBase().GetRace()
-			auto*       npc = a_actor->GetActorBase();
-			const auto* race = npc ? npc->GetRace() : nullptr;
+			const auto* race = CurrentRace(a_actor);
 			return race ? race->GetFormID() : 0;
 		}
 
@@ -91,10 +100,9 @@ namespace CFNG::Game
 		if (!a_actor) {
 			return false;
 		}
-		auto*       npc = a_actor->GetActorBase();
-		const auto* race = npc ? npc->GetRace() : nullptr;
+		const auto* race = CurrentRace(a_actor);
 		const auto& forms = Forms::Get();
-		return race && !race->HasKeyword(forms.actorTypeNPC) && !race->HasKeyword(forms.ignoreCreature);
+		return race &&!race->HasKeyword(forms.actorTypeNPC) && !race->HasKeyword(forms.ignoreCreature);
 	}
 
 	bool Tracker::IsInScene(RE::Actor* a_actor)
@@ -364,23 +372,32 @@ namespace CFNG::Game
 		const auto& forms = Forms::Get();
 
 		std::vector<std::pair<float, RE::Actor*>> candidates;
-		processLists->ForEachHighActor([&](RE::Actor* a_actor) {
-			if (!a_actor || a_actor == player || !a_actor->Is3DLoaded() || a_actor->IsDisabled()) {
-				return RE::BSContainer::ForEachResult::kContinue;
+		const auto consider = [&](RE::Actor* a_actor) {
+			if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDisabled()) {
+				return;
 			}
 			if (FindSlot(a_actor) || !IsCreature(a_actor) || a_actor->HasKeyword(forms.ignoreCreature)) {
-				return RE::BSContainer::ForEachResult::kContinue;
+				return;
 			}
-			const float distance = a_actor->GetDistance(player);
+			const float distance = a_actor == player ? 0.0f : a_actor->GetDistance(player);
 			if (distance > a_settings.cloakRange || !IsValidForUpdate(a_actor)) {
-				return RE::BSContainer::ForEachResult::kContinue;
+				return;
 			}
 			// CFQuestDetectCreature also skipped creatures already wearing CFArmorAroused; tracking them
 			// instead lets a creature left aroused by an old save or a crash get cleaned up
 			if (Equipment::WornHasKeyword(a_actor, forms.ignoreCreature)) {
-				return RE::BSContainer::ForEachResult::kContinue;
+				return;
 			}
 			candidates.emplace_back(distance, a_actor);
+		};
+		// the CFQuestDetectCreature aliases never excluded the player, so a player transformed into a werewolf
+		// or vampire lord (races without ActorTypeNPC) was tracked like any creature; the high-process list
+		// does not hold the player
+		consider(player);
+		processLists->ForEachHighActor([&](RE::Actor* a_actor) {
+			if (a_actor != player) {
+				consider(a_actor);
+			}
 			return RE::BSContainer::ForEachResult::kContinue;
 		});
 
